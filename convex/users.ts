@@ -183,6 +183,60 @@ export const changePassword = action({
   },
 });
 
+export const hasActiveAdmin = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const admins = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "admin")).collect();
+    return admins.some((a) => a.active);
+  },
+});
+
+/**
+ * First-admin bootstrap from Convex environment variables:
+ *   ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD (temporary)
+ * The sign-in page calls this on load. It only acts while NO active admin
+ * exists, so it's safe to leave public. Remove ADMIN_PASSWORD afterwards.
+ */
+export const bootstrapAdmin = action({
+  args: {},
+  handler: async (ctx): Promise<{ status: "not_configured" | "exists" | "created" | "error"; message?: string }> => {
+    const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+    const password = process.env.ADMIN_PASSWORD;
+    if (!email || !password) return { status: "not_configured" };
+    if (await ctx.runQuery(internal.users.hasActiveAdmin, {})) return { status: "exists" };
+    if (await ctx.runQuery(internal.users.byEmail, { email })) {
+      return { status: "error", message: `${email} already exists but isn't an active admin. Run users:createAdmin for it.` };
+    }
+    // Production hides thrown error text, so problems are returned as messages.
+    if (!EMAIL_RE.test(email)) return { status: "error", message: "ADMIN_EMAIL is not a valid email" };
+    if (password.length < 8) return { status: "error", message: "ADMIN_PASSWORD must be at least 8 characters" };
+    if (!process.env.JWT_PRIVATE_KEY || !process.env.JWKS) return { status: "error", message: "Auth keys missing: run `npm run auth-keys` for this deployment" };
+    await ctx.runMutation(internal.users.ensureSeededInternal, {});
+    try {
+      await newAccount(ctx, { email, name: process.env.ADMIN_NAME?.trim() || email.split("@")[0], password, role: "admin", mustChangePassword: true });
+    } catch (e) {
+      // Two tabs racing: the second one finds the email taken.
+      if (await ctx.runQuery(internal.users.byEmail, { email })) return { status: "exists" };
+      return { status: "error", message: e instanceof ConvexError ? String(e.data) : "Could not create the admin. Check the Convex logs." };
+    }
+    return { status: "created" };
+  },
+});
+
+/** Booleans only (never values): lets the sign-in page explain setup problems. */
+export const setupStatus = query({
+  args: {},
+  handler: async (ctx) => {
+    const admins = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "admin")).collect();
+    return {
+      authKeys: !!process.env.JWT_PRIVATE_KEY && !!process.env.JWKS,
+      siteUrl: !!process.env.SITE_URL,
+      hasAdmin: admins.some((a) => a.active),
+      adminEnv: !!process.env.ADMIN_EMAIL && !!process.env.ADMIN_PASSWORD,
+    };
+  },
+});
+
 /**
  * Create the first admin. Run against the production deployment:
  *   npx convex run --prod users:createAdmin '{"email":"you@company.com","name":"Your Name","password":"a-temp-password"}'
