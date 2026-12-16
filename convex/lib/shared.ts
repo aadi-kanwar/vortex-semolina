@@ -80,18 +80,25 @@ export function coerceFieldValue(def: FieldDefLike, raw: unknown): unknown {
     }
     case "number":
     case "currency": {
-      const n = typeof raw === "number" ? raw : Number(String(raw).replace(/[,\s₹$€£]/g, ""));
+      const n = typeof raw === "number" ? raw : Number(String(raw).replace(/(rs\.?|inr|usd|eur|gbp|[,\s₹$€£])/gi, ""));
       if (!Number.isFinite(n)) fail("must be a number");
       return n;
     }
     case "email": {
-      const s = String(raw).trim();
+      // Accept "mailto:x@y.com" and "Name <x@y.com>" as exported by mail clients and CRMs.
+      let s = String(raw).trim().replace(/^mailto:/i, "");
+      const angle = s.match(/<([^<>]+)>/);
+      if (angle) s = angle[1].trim();
       if (!z.string().email().safeParse(s).success) fail("must be a valid email");
       return s;
     }
     case "phone": {
-      const s = String(raw).trim();
-      if (!/^[+()\d\s.-]{5,25}$/.test(s)) fail("must be a valid phone number");
+      // Numbers typed into Excel arrive as numbers; keep every digit.
+      const s = (typeof raw === "number" ? raw.toFixed(0) : String(raw)).trim().replace(/\s+/g, " ");
+      // DECISION: be lenient. Real sheets hold "+91 98765-43210 / 022 2345" or "x123" extensions;
+      // anything with 5+ digits and no letters other than ext/x is kept as typed.
+      const digits = s.replace(/\D/g, "").length;
+      if (digits < 5 || s.length > 60 || /[a-wyz]/i.test(s.replace(/ext\.?/gi, ""))) fail("must be a valid phone number");
       return s;
     }
     case "url": {
@@ -108,6 +115,17 @@ export function coerceFieldValue(def: FieldDefLike, raw: unknown): unknown {
       }
       const s = String(raw).trim();
       if (dateRe.test(s)) return s;
+      if (/^\d{4}-\d{2}-\d{2}[T ]/.test(s)) return s.slice(0, 10);
+      // DECISION: text dates like 03/11/2026 are read day-first (en-IN), as the team uses.
+      const dmy = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
+      if (dmy) {
+        const [day, month] = [Number(dmy[1]), Number(dmy[2])];
+        const year = dmy[3].length === 2 ? 2000 + Number(dmy[3]) : Number(dmy[3]);
+        const iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        const check = new Date(`${iso}T00:00:00Z`);
+        if (month < 1 || month > 12 || Number.isNaN(check.getTime()) || check.getUTCDate() !== day) fail("must be a date (DD/MM/YYYY or YYYY-MM-DD)");
+        return iso;
+      }
       const d = new Date(s);
       if (Number.isNaN(d.getTime())) fail("must be a date (YYYY-MM-DD)");
       return d.toISOString().slice(0, 10);

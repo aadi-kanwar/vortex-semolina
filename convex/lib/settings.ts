@@ -34,20 +34,7 @@ export const SEED_FIELDS = [
   { key: "phone", label: "Phone", type: "phone", required: false, showInTable: true },
   { key: "website", label: "Website", type: "url", required: false, showInTable: false },
   { key: "country", label: "Country", type: "text", required: false, showInTable: true },
-  {
-    key: "source",
-    label: "Source",
-    type: "single_select",
-    required: false,
-    showInTable: true,
-    options: [
-      { value: "linkedin", label: "LinkedIn", color: "#3B82F6" },
-      { value: "referral", label: "Referral", color: "#16A34A" },
-      { value: "website", label: "Website", color: "#8B5CF6" },
-      { value: "cold_email", label: "Cold email", color: "#F59E0B" },
-      { value: "event", label: "Event", color: "#E11D48" },
-    ],
-  },
+  { key: "source", label: "Source", type: "text", required: false, showInTable: true },
   { key: "notes", label: "Notes", type: "long_text", required: false, showInTable: false },
 ] as const;
 
@@ -69,7 +56,6 @@ export async function ensureSeeded(ctx: MutationCtx) {
         type: f.type,
         required: f.required,
         showInTable: f.showInTable,
-        options: "options" in f ? f.options.map((o) => ({ ...o })) : undefined,
         order: order++,
         archived: false,
       });
