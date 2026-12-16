@@ -26,6 +26,8 @@ export const listArgs = {
   followUpDue: v.optional(v.boolean()),
   sort: v.optional(v.union(v.literal("created"), v.literal("activity"), v.literal("followup"))),
   order: v.optional(v.union(v.literal("asc"), v.literal("desc"))),
+  // Ignored by the query. The Refresh button bumps it so the client starts a fresh subscription from page 1.
+  refresh: v.optional(v.number()),
 };
 
 type ListArgs = {
