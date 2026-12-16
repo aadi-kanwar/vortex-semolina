@@ -27,6 +27,49 @@ const ALIASES: Record<string, string> = {
 };
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const BATCH = 100;
+// Text fields can take several columns (e.g. First name + Last name → Name); the parts are joined.
+const JOINABLE = new Set<FieldType>(["text", "long_text"]);
+const LAST_NAME = new Set(["lastname", "surname", "familyname"]);
+
+const isBlank = (c: unknown) => c === null || c === undefined || String(c).trim() === "";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * Excel stores dates as serial numbers with a date format. Turn those cells into
+ * plain "YYYY-MM-DD" (or "YYYY-MM-DD HH:MM") text. Done from the serial itself:
+ * SheetJS's cellDates builds JS Dates that land a day early in IST (+05:21 LMT bug).
+ */
+function datesToText(ws: XLSX.WorkSheet) {
+  for (const [addr, cell] of Object.entries(ws)) {
+    if (addr.startsWith("!") || cell?.t !== "n" || !cell.z || !XLSX.SSF.is_date(cell.z)) continue;
+    const d = XLSX.SSF.parse_date_code(cell.v as number);
+    if (!d) continue;
+    const date = `${d.y}-${pad(d.m)}-${pad(d.d)}`;
+    ws[addr] = { t: "s", v: d.H || d.M ? `${date} ${pad(d.H)}:${pad(d.M)}` : date };
+  }
+  return ws;
+}
+
+/** Headers + data rows below `headerRow`. Columns with no header and no data (trailing junk in Excel) are dropped. */
+function tableFrom(data: unknown[][], headerRow: number) {
+  const head = data[headerRow] ?? [];
+  const body = data.slice(headerRow + 1).filter((r) => r.some((c) => !isBlank(c)));
+  const width = Math.max(head.length, ...body.map((r) => r.length), 0);
+  const cols = Array.from({ length: width }, (_, i) => i).filter((i) => !isBlank(head[i]) || body.some((r) => !isBlank(r[i])));
+  return {
+    headers: cols.map((i) => (isBlank(head[i]) ? `Column ${i + 1}` : String(head[i]).trim())),
+    rows: body.map((r) => cols.map((i) => r[i])),
+  };
+}
+
+/** The header row is the first row, among the first 10, that's at least half as wide as the widest row (skips title rows). */
+function guessHeaderRow(data: unknown[][]): number {
+  const width = (r: unknown[]) => r.filter((c) => !isBlank(c)).length;
+  const widest = Math.max(0, ...data.slice(0, 20).map(width));
+  const i = data.slice(0, 10).findIndex((r) => width(r) >= Math.max(2, Math.ceil(widest / 2)));
+  return i < 0 ? 0 : i;
+}
 
 export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { fields, statuses, activeUsers } = useApp();
@@ -35,8 +78,8 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const [step, setStep] = useState<Step>("file");
   const [fileName, setFileName] = useState("");
-  const [headers, setHeaders] = useState<string[]>([]);
-  const [rows, setRows] = useState<unknown[][]>([]);
+  const [sheet, setSheet] = useState<unknown[][]>([]);
+  const [headerRow, setHeaderRow] = useState(0);
   const [mapping, setMapping] = useState<Mapping[]>([]);
   const defaultStatus = statuses.find((s) => s.key === "new") ?? statuses[0];
   const [statusId, setStatusId] = useState<Id<"statuses">>(defaultStatus?._id);
@@ -47,11 +90,36 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
   const [running, setRunning] = useState(false);
   const [dragging, setDragging] = useState(false);
 
+  const { headers, rows } = useMemo(() => tableFrom(sheet, headerRow), [sheet, headerRow]);
+
+  // Auto-match headers to existing fields by label, key or common alias.
+  const autoMap = (hs: string[]): Mapping[] => {
+    const used = new Set<string>();
+    const out: Mapping[] = hs.map((h) => {
+      const n = norm(h);
+      const match = fields.find((f) => !used.has(f.key) && (norm(f.label) === n || norm(f.key) === n || ALIASES[n] === f.key));
+      if (match) {
+        used.add(match.key);
+        return { mode: "existing", key: match.key };
+      }
+      return { mode: "skip" };
+    });
+    // First name → Name, so a Last name column is added onto Name too.
+    const nameFromFirst = hs.some((h, i) => norm(h) === "firstname" && out[i].mode === "existing");
+    if (nameFromFirst) hs.forEach((h, i) => LAST_NAME.has(norm(h)) && out[i].mode === "skip" && (out[i] = { mode: "existing", key: "name" }));
+    return out;
+  };
+
+  const chooseHeaderRow = (data: unknown[][], i: number) => {
+    setHeaderRow(i);
+    setMapping(autoMap(tableFrom(data, i).headers));
+  };
+
   const reset = () => {
     setStep("file");
     setFileName("");
-    setHeaders([]);
-    setRows([]);
+    setSheet([]);
+    setHeaderRow(0);
     setMapping([]);
     setProgress(0);
     setResult(null);
@@ -61,29 +129,16 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
     if (!/\.(xlsx|xls|csv)$/i.test(file.name)) return toast.error("Choose a .xlsx, .xls or .csv file");
     if (file.size > 20 * 1024 * 1024) return toast.error("File is larger than 20 MB");
     try {
-      const wb = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: false });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const data = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: "" });
-      const [head, ...body] = data;
-      const hs = (head ?? []).map((h, i) => String(h || `Column ${i + 1}`).trim());
-      const nonEmpty = body.filter((r) => r.some((c) => String(c ?? "").trim() !== ""));
-      if (!hs.length || !nonEmpty.length) return toast.error("That sheet looks empty");
+      // CSV cells stay as typed text (raw): no guessing, so phone numbers keep leading 0/+ and dates aren't read US-style.
+      const wb = XLSX.read(await file.arrayBuffer(), { type: "array", cellNF: true, raw: /\.csv$/i.test(file.name) });
+      // First sheet that has data (workbooks often start with an empty or instructions sheet).
+      const all = wb.SheetNames.map((n) => XLSX.utils.sheet_to_json<unknown[]>(datesToText(wb.Sheets[n]), { header: 1, raw: true, defval: "" }));
+      const data = all.find((d) => d.filter((r) => r.some((c) => !isBlank(c))).length >= 2) ?? all[0] ?? [];
+      const h = guessHeaderRow(data);
+      if (!data.slice(h + 1).some((r) => r.some((c) => !isBlank(c)))) return toast.error("That sheet looks empty");
       setFileName(file.name);
-      setHeaders(hs);
-      setRows(nonEmpty);
-      // Auto-match headers to existing fields by label, key or common alias.
-      const used = new Set<string>();
-      setMapping(
-        hs.map((h) => {
-          const n = norm(h);
-          const match = fields.find((f) => !used.has(f.key) && (norm(f.label) === n || norm(f.key) === n || ALIASES[n] === f.key));
-          if (match) {
-            used.add(match.key);
-            return { mode: "existing", key: match.key };
-          }
-          return { mode: "skip" };
-        }),
-      );
+      setSheet(data);
+      chooseHeaderRow(data, h);
       setStep("file");
     } catch (e) {
       toast.error(`Couldn’t read that file: ${errorMessage(e)}`);
@@ -91,7 +146,8 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
   };
 
   const mappedKeys = mapping.filter((m) => m.mode === "existing").map((m) => (m as { key: string }).key);
-  const dupKeys = mappedKeys.filter((k, i) => mappedKeys.indexOf(k) !== i);
+  const fieldType = (k: string) => fields.find((f) => f.key === k)?.type;
+  const dupKeys = mappedKeys.filter((k, i) => mappedKeys.indexOf(k) !== i && !JOINABLE.has(fieldType(k) as FieldType));
   const missingRequired = fields.filter((f) => f.required && !mappedKeys.includes(f.key));
   const canContinueMap = dupKeys.length === 0 && missingRequired.length === 0;
 
@@ -120,7 +176,10 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
           keys.forEach((k, ci) => {
             if (!k) return;
             const v = r[ci];
-            if (v !== "" && v !== null && v !== undefined) f[k] = typeof v === "string" ? v.trim() : v;
+            if (isBlank(v)) return;
+            const val = typeof v === "string" ? v.trim() : v;
+            // Several columns on one text field: join them (space for text, new line for long text).
+            f[k] = k in f ? `${f[k]}${fieldType(k) === "long_text" ? "\n" : " "}${val}` : val;
           });
           return { rowNumber: start + j + 2, fields: f }; // +2: 1-based + header row
         });
@@ -200,8 +259,31 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
               <FileSpreadsheet className="size-6 text-fg-muted" />
               <span className="text-[13px] font-medium">{fileName || "Drop a file here or click to choose"}</span>
               <span className="caption">{fileName ? `${rows.length.toLocaleString("en-IN")} rows · ${headers.length} columns` : ".xlsx · .xls · .csv"}</span>
-              <input type="file" accept=".xlsx,.xls,.csv" className="sr-only" onChange={(e) => e.target.files?.[0] && parse(e.target.files[0])} />
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="sr-only"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = ""; // so picking the same file again still triggers a change
+                  if (f) parse(f);
+                }}
+              />
             </label>
+            {sheet.length > 1 ? (
+              <div className="mt-3 flex items-center gap-2 text-[13px]">
+                <Label htmlFor="imp-header" className="mb-0">
+                  Column headers are in row
+                </Label>
+                <NativeSelect id="imp-header" className="w-20" value={headerRow} onChange={(e) => chooseHeaderRow(sheet, Number(e.target.value))}>
+                  {sheet.slice(0, 10).map((_, i) => (
+                    <option key={i} value={i}>
+                      {i + 1}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : null}
             {preview.length ? (
               <div className="mt-4">
                 <div className="caption mb-1.5">First {preview.length} rows</div>
@@ -312,7 +394,10 @@ export function ImportWizard({ open, onOpenChange }: { open: boolean; onOpenChan
             </div>
             {/* DECISION: new fields from import can't be selects (their options are unknown up front); add options later in Settings. */}
             {missingRequired.length ? <p className="mt-2 text-[12px] text-danger">Map a column to: {missingRequired.map((f) => f.label).join(", ")}</p> : null}
-            {dupKeys.length ? <p className="mt-2 text-[12px] text-danger">Each field can only be mapped once.</p> : null}
+            {dupKeys.length ? <p className="mt-2 text-[12px] text-danger">Only text fields can take more than one column.</p> : null}
+            {mappedKeys.length !== new Set(mappedKeys).size && !dupKeys.length ? (
+              <p className="caption mt-2">Columns mapped to the same text field are joined, e.g. First name + Last name → Name.</p>
+            ) : null}
             <DialogFooter>
               <Button onClick={() => setStep("file")}>Back</Button>
               <Button variant="primary" disabled={!canContinueMap} onClick={() => setStep("options")}>

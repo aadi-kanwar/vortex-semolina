@@ -2,7 +2,10 @@ import { ConvexError, v } from "convex/values";
 import { mutation } from "./_generated/server";
 import { requireAdmin } from "./lib/auth";
 import { activeFieldDefs, derivedFields, insertLeads, logActivity, type NewLead } from "./lib/leads";
-import { coerceFieldValue } from "./lib/shared";
+import { coerceFieldValue, slugify } from "./lib/shared";
+
+const OPTION_COLORS = ["#3B82F6", "#16A34A", "#8B5CF6", "#F59E0B", "#E11D48", "#0891B2", "#4F46E5", "#A1A1AA"];
+const MAX_NEW_OPTIONS = 50;
 
 // DECISION: import is admin-only (it's a team-setup task); everyone can export.
 
@@ -29,6 +32,32 @@ export const importBatch = mutation({
       if (!u || !u.active) throw new ConvexError("Pick an active member");
     }
     const defs = await activeFieldDefs(ctx);
+
+    // Values a select field doesn't know yet become new options, so a "Source"
+    // column full of e.g. "Instagram" imports instead of failing every row.
+    // DECISION: capped per field per batch so a mis-mapped free-text column can't flood the options.
+    for (const d of defs) {
+      if (d.type !== "single_select" && d.type !== "multi_select") continue;
+      const options = [...(d.options ?? [])];
+      const known = (s: string) => options.some((o) => o.value === s || o.label.toLowerCase() === s.toLowerCase());
+      const fresh = new Map<string, string>();
+      for (const row of args.rows) {
+        const raw = row.fields[d.key];
+        if (raw === undefined || raw === null || raw === "") continue;
+        const parts = d.type === "multi_select" ? (Array.isArray(raw) ? raw.map(String) : String(raw).split(/[,;]/)) : [String(raw)];
+        for (const p of parts.map((x) => x.trim()).filter(Boolean)) {
+          if (!known(p) && p.length <= 60 && !fresh.has(p.toLowerCase())) fresh.set(p.toLowerCase(), p);
+        }
+      }
+      if (!fresh.size || fresh.size > MAX_NEW_OPTIONS) continue;
+      for (const label of fresh.values()) {
+        let value = slugify(label) || `option_${options.length + 1}`;
+        for (let i = 2; options.some((o) => o.value === value); i++) value = `${slugify(label) || "option"}_${i}`;
+        options.push({ value, label, color: OPTION_COLORS[options.length % OPTION_COLORS.length] });
+      }
+      await ctx.db.patch(d._id, { options });
+      d.options = options;
+    }
     const errors: { rowNumber: number; message: string }[] = [];
     let skipped = 0;
     const toInsert: NewLead[] = [];
