@@ -41,7 +41,7 @@ export const run = internalMutation({
       { country: "United States", city: "Austin" },
     ];
     const companies = ["Northwind", "Acme Labs", "Bluepeak", "Kestrel", "Lumen Health", "Orbital", "Paperleaf", "Quartz & Co", "Ridgeway", "Solace", "Tandem", "Vireo"];
-    const sources = ["linkedin", "referral", "website", "cold_email", "event"];
+    const sources = ["LinkedIn", "Referral", "Website", "Cold email", "Event"];
     const plan = ["new", "new", "new", "contacted", "contacted", "interested", "interested", "meeting_requested", "meeting_scheduled", "proposal_sent", "lost"];
 
     const now = Date.now();

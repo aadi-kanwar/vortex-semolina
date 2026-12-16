@@ -23,6 +23,7 @@ import type * as lib_shared from "../lib/shared.js";
 import type * as lib_slots from "../lib/slots.js";
 import type * as lib_validators from "../lib/validators.js";
 import type * as meetings from "../meetings.js";
+import type * as migrations from "../migrations.js";
 import type * as notifications from "../notifications.js";
 import type * as seed from "../seed.js";
 import type * as settings from "../settings.js";
@@ -51,6 +52,7 @@ declare const fullApi: ApiFromModules<{
   "lib/slots": typeof lib_slots;
   "lib/validators": typeof lib_validators;
   meetings: typeof meetings;
+  migrations: typeof migrations;
   notifications: typeof notifications;
   seed: typeof seed;
   settings: typeof settings;
