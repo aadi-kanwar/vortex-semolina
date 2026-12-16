@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConvex, useMutation, usePaginatedQuery } from "convex/react";
 import type { RowSelectionState } from "@tanstack/react-table";
-import { ArrowUpDown, Columns3, Download, Filter, Kanban, Plus, Search, Table2, Upload, X } from "lucide-react";
+import { ArrowUpDown, Columns3, Download, Filter, Kanban, Plus, RefreshCw, Search, Table2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
@@ -23,6 +23,7 @@ import {
 import { Input, Label, NativeSelect } from "@/components/ui/input";
 import { Avatar, Segmented, Swatch } from "@/components/ui/misc";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip } from "@/components/ui/tooltip";
 import { useLocalState } from "@/hooks/use-local-state";
 import { cn, errorMessage } from "@/lib/utils";
 import { exportLeads } from "./export";
@@ -284,6 +285,7 @@ export function LeadsPage() {
   const [newOpen, setNewOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const columnsApi = useRef<ColumnsApi | null>(null);
 
   useEffect(() => {
@@ -302,8 +304,9 @@ export function LeadsPage() {
       followUpDue: filters.followUpDue || undefined,
       sort: sortField,
       order,
+      refresh: refresh || undefined,
     }),
-    [view, search, filters, sortField, order],
+    [view, search, filters, sortField, order, refresh],
   );
   const { results, status, loadMore } = usePaginatedQuery(api.leads.list, listArgs, { initialNumItems: 50 });
   useEffect(() => setSelection({}), [listArgs]);
@@ -352,6 +355,11 @@ export function LeadsPage() {
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Tooltip content="Refresh">
+            <Button size="icon" aria-label="Refresh leads" disabled={status === "LoadingFirstPage"} onClick={() => setRefresh((n) => n + 1)}>
+              <RefreshCw className={cn(status === "LoadingFirstPage" && "animate-spin")} />
+            </Button>
+          </Tooltip>
           <FilterPopover filters={filters} setFilters={setFilters} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
