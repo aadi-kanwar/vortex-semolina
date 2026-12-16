@@ -96,6 +96,7 @@ Don't run `npm run seed` against production. Its demo users have no passwords an
 3. In Vercel → Project → **Settings → Environment Variables**, add:
    - `CONVEX_DEPLOY_KEY`: the production deploy key (the only variable Vercel needs)
 4. Leave the **Build Command** on Vercel's default. The `vercel-build` script in `package.json` runs `convex deploy --cmd 'npm run build'`, which deploys the Convex functions and injects `NEXT_PUBLIC_CONVEX_URL` into the Next build. If you override the Build Command, use `npm run vercel-build`.
+   Preview deployments (pushes to branches other than the production branch) are skipped by `vercel.json`, since they have no Convex deploy key. To get previews, give them their own Convex deploy key in Vercel and remove `ignoreCommand`.
 5. Set the auth keys on production once:
    ```bash
    CONVEX_DEPLOY_KEY='<prod deploy key>' npm run auth-keys -- https://<your-app>.vercel.app
